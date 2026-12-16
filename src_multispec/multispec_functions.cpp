@@ -19,6 +19,7 @@ int                                                         multispec::use_lapac
 AMREX_GPU_MANAGED int                                       multispec::use_multiphase;
 AMREX_GPU_MANAGED int                                       multispec::use_flory_huggins;
 AMREX_GPU_MANAGED int                                       multispec::use_disjoin_pres;
+int                                                         multispec::fh_korteweg_form;
 AMREX_GPU_MANAGED amrex::Real                               multispec::kc_tension;
 AMREX_GPU_MANAGED amrex::Real                               multispec::alpha_gex;
 AMREX_GPU_MANAGED amrex::Array2D<Real,0,MAX_SPECIES-1,0,MAX_SPECIES-1> multispec::fh_kappa;
@@ -87,6 +88,7 @@ void InitializeMultispecNamespace() {
     use_multiphase = 0;     // for RTIL
     use_flory_huggins = 0;   // for flory huggins
     use_disjoin_pres = 0;   // for flory huggins
+    fh_korteweg_form = 0;   // FH Korteweg force: 0 = chemical-potential form matching the mass flux, 1 = legacy stress-divergence form
     kc_tension = 0;         // for RTIL
     alpha_gex = 0;          // for RTIL
     n_gex = 1;              // for RTIL
@@ -209,6 +211,7 @@ void InitializeMultispecNamespace() {
     pp.query("use_multiphase",use_multiphase);
     pp.query("use_flory_huggins",use_flory_huggins);
     pp.query("use_disjoin_pres",use_disjoin_pres);
+    pp.query("fh_korteweg_form",fh_korteweg_form);
     pp.query("monomer_mass",monomer_mass);
     pp.query("kc_tension",kc_tension);
     pp.query("fh_tension",fh_tension);

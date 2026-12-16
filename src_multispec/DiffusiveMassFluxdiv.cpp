@@ -281,44 +281,38 @@ void ComputeHigherOrderTerm(MultiFab& molarconc,
 #endif
     }
 }
-void ComputeFHHigherOrderTerm(MultiFab& molarconc,
-                            std::array<MultiFab,AMREX_SPACEDIM>& diff_mass_flux,
-                            const Geometry& geom)
+// Computes the gradient-energy part of the Flory-Huggins chemical potential,
+//   kappa_lap(n) = sum_m fh_kappa(n,m) * L x_m ,
+// on growntilebox(1), where L is the 27-point (3D) / 9-point (2D) isotropic Laplacian.
+// Ghost cells of x are filled here (periodic + MultiFabPhysBCFH with bc_frac = 0.5), so
+// x needs at least 2 ghost cells and kappa_lap at least 1.
+// This is the single definition of the discrete chemical potential used by BOTH the
+// diffusive mass flux (ComputeFHHigherOrderTerm) and the reversible (Korteweg) momentum
+// force (ComputeDivFHReversibleStress); keeping them identical makes the discrete
+// equilibrium (constant chemical potential) force-free.
+void ComputeFHKappaLaplacian(MultiFab& molarconc,
+                             MultiFab& laplacian,
+                             const Geometry& geom)
 {
-
-    BoxArray ba = molarconc.boxArray();
-    DistributionMapping dmap = molarconc.DistributionMap();
     const GpuArray<Real, AMREX_SPACEDIM> dx = geom.CellSizeArray();
 
-    //    if (dx[0] != dx[1]) {
     if (std::abs(dx[0]-dx[1]) > 1.e-14*dx[0] ){
-        Abort("ComputeHigherOrderTerm needs dx=dy=dz");
+        Abort("ComputeFHKappaLaplacian needs dx=dy=dz");
     }
 #if (AMREX_SPACEDIM == 3)
-    //    if (dx[0] != dx[2]) {
     if (std::abs(dx[0]-dx[2]) > 1.e-14*dx[0] ){
-        Abort("ComputeHigherOrderTerm needs dx=dy=dz");
+        Abort("ComputeFHKappaLaplacian needs dx=dy=dz");
     }
 #endif
+    if (molarconc.nGrow() < 2 || laplacian.nGrow() < 1) {
+        Abort("ComputeFHKappaLaplacian needs >= 2 ghost cells in x and >= 1 in kappa_lap");
+    }
 
-    Vector<int> bc_lo(AMREX_SPACEDIM);
-    Vector<int> bc_hi(AMREX_SPACEDIM);
-
-    // compute mathematical boundary conditions
-    BCPhysToMath(SPEC_BC_COMP,bc_lo,bc_hi); // fix for mole fractions
-
-    //Real scale_factor = rhobar[0]*k_B*T_init[0]/monomer_mass;
     // fill conc ghost cells
     molarconc.FillBoundary(geom.periodicity());
 
     Real bc_fraction = 0.5;
     MultiFabPhysBCFH(molarconc, geom, 0, nspecies, bc_fraction);
-
-    // Physical Domain
-    Box dom(geom.Domain());
-
-    MultiFab laplacian(ba, dmap, nspecies, 1);
-    MultiFab TotMono(ba, dmap, 1, 1);
 
     Real dxinv = 1./dx[0];
 
@@ -327,14 +321,13 @@ void ComputeFHHigherOrderTerm(MultiFab& molarconc,
     [[maybe_unused]] Real third = 1./3.;
     [[maybe_unused]] Real twelveinv = 1./12.;
 
-    Real one44inv = 1./144.;
+    [[maybe_unused]] Real one44inv = 1./144.;
 
     for ( MFIter mfi(laplacian,TilingIfNotGPU()); mfi.isValid(); ++mfi ) {
 
         const Box& bx = mfi.growntilebox(1);
 
         const Array4<Real>& lap = laplacian.array(mfi);
-        const Array4<Real>& Nbar = TotMono.array(mfi);
 
         const Array4<Real const>& phi = molarconc.array(mfi);
 
@@ -380,20 +373,6 @@ void ComputeFHHigherOrderTerm(MultiFab& molarconc,
 
         amrex::ParallelFor(bx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
         {
-             GpuArray<Real,MAX_SPECIES>   Wn;
-             for (int n=0; n<nspecies; n++){
-                Wn[n]=phi(i,j,k,n);
-             }
-
-             amrex::Real nbarloc;
-             GetMonomerTot(Wn,fh_monomers,nbarloc,nspecies);
-
-             Nbar(i,j,k) = nbarloc;
-        });
-
-
-        amrex::ParallelFor(bx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
-        {
              Array1D<Real,0,MAX_SPECIES-1>   kappa_lap;
              for (int n=0; n<nspecies; n++){
                 kappa_lap(n)=0;
@@ -406,6 +385,55 @@ void ComputeFHHigherOrderTerm(MultiFab& molarconc,
              for (int n=0; n<nspecies; n++){
                 lap(i,j,k,n) = kappa_lap(n);
              }
+        });
+    }
+}
+
+void ComputeFHHigherOrderTerm(MultiFab& molarconc,
+                            std::array<MultiFab,AMREX_SPACEDIM>& diff_mass_flux,
+                            const Geometry& geom)
+{
+
+    BoxArray ba = molarconc.boxArray();
+    DistributionMapping dmap = molarconc.DistributionMap();
+    const GpuArray<Real, AMREX_SPACEDIM> dx = geom.CellSizeArray();
+
+    Vector<int> bc_lo(AMREX_SPACEDIM);
+    Vector<int> bc_hi(AMREX_SPACEDIM);
+
+    // compute mathematical boundary conditions
+    BCPhysToMath(SPEC_BC_COMP,bc_lo,bc_hi); // fix for mole fractions
+
+    // Physical Domain
+    Box dom(geom.Domain());
+
+    MultiFab laplacian(ba, dmap, nspecies, 1);
+    MultiFab TotMono(ba, dmap, 1, 1);
+
+    Real dxinv = 1./dx[0];
+
+    // kappa-contracted Laplacian (fills molarconc ghost cells)
+    ComputeFHKappaLaplacian(molarconc, laplacian, geom);
+
+    for ( MFIter mfi(TotMono,TilingIfNotGPU()); mfi.isValid(); ++mfi ) {
+
+        const Box& bx = mfi.growntilebox(1);
+
+        const Array4<Real>& Nbar = TotMono.array(mfi);
+
+        const Array4<Real const>& phi = molarconc.array(mfi);
+
+        amrex::ParallelFor(bx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+        {
+             GpuArray<Real,MAX_SPECIES>   Wn;
+             for (int n=0; n<nspecies; n++){
+                Wn[n]=phi(i,j,k,n);
+             }
+
+             amrex::Real nbarloc;
+             GetMonomerTot(Wn,fh_monomers,nbarloc,nspecies);
+
+             Nbar(i,j,k) = nbarloc;
         });
     }
 

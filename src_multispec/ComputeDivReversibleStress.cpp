@@ -1,12 +1,18 @@
 #include "multispec_functions.H"
 
-void ComputeDivFHReversibleStress(std::array<MultiFab,AMREX_SPACEDIM>& div_reversible_stress,
+// Legacy discretization of the Flory-Huggins Korteweg force (fh_korteweg_form = 1):
+// divergence of the reversible stress kappa*(1/2|grad c|^2 I - grad c (x) grad c) built
+// from corner (nodal) gradients. It agrees with the potential form below only up to
+// O(dx^2) anisotropic, non-gradient errors, because it does not use the discrete chemical
+// potential of the mass flux; this drives spurious (parasitic) currents around droplets.
+// Kept for reproducing older results.
+static void ComputeDivFHReversibleStressLegacy(std::array<MultiFab,AMREX_SPACEDIM>& div_reversible_stress,
                                 const MultiFab& rhotot_in,
 //                                Array2D<Real, 0, MAX_SPECIES-1, 0, MAX_SPECIES-1>& fh_kappa,
                                 MultiFab& rho_in,
                                 const Geometry& geom)
 {
-    BL_PROFILE_VAR("ComputeDivFHReversibleStress()",ComputeDivReversibleStress);
+    BL_PROFILE_VAR("ComputeDivFHReversibleStressLegacy()",ComputeDivReversibleStress);
 
     BoxArray ba = rho_in.boxArray();
     DistributionMapping dmap = rho_in.DistributionMap();
@@ -289,6 +295,101 @@ void ComputeDivFHReversibleStress(std::array<MultiFab,AMREX_SPACEDIM>& div_rever
     // set force on walls to be zero since normal velocity is zero
     ZeroEdgevalWalls(div_reversible_stress, geom, 0, 1);
 
+}
+
+// Flory-Huggins reversible (Korteweg) force on the faces, in chemical-potential form
+//
+//   f_d = - scale * sum_n avg_d(x_n) * G_d( mu_n ),   mu_n = sum_m fh_kappa(n,m) L x_m ,
+//
+// with scale = rhobar k_B T / monomer_mass, G_d the MAC face gradient, avg_d the face
+// average, and L the same isotropic Laplacian as in the diffusive mass flux
+// (ComputeFHKappaLaplacian, which also applies the same ghost-cell / contact-angle
+// treatment). In the continuum this equals the divergence of the Korteweg stress up to a
+// gradient (absorbed in the pressure). Discretely it
+//  - vanishes whenever the discrete chemical potential is uniform, i.e. at the discrete
+//    equilibrium of the mass flux (no spurious currents from a stencil mismatch), and
+//  - is the exact adjoint of the centered advection -div(u avg(rho_n)), so the exchange of
+//    interfacial and kinetic energy is discretely conservative.
+// fh_korteweg_form = 1 selects the legacy stress-divergence discretization.
+void ComputeDivFHReversibleStress(std::array<MultiFab,AMREX_SPACEDIM>& div_reversible_stress,
+                                  const MultiFab& rhotot_in,
+                                  MultiFab& rho_in,
+                                  const Geometry& geom)
+{
+    if (fh_korteweg_form == 1) {
+        ComputeDivFHReversibleStressLegacy(div_reversible_stress, rhotot_in, rho_in, geom);
+        return;
+    }
+
+    BL_PROFILE_VAR("ComputeDivFHReversibleStress()",ComputeDivFHReversibleStress);
+
+    BoxArray ba = rho_in.boxArray();
+    DistributionMapping dmap = rho_in.DistributionMap();
+    const GpuArray<Real, AMREX_SPACEDIM> dx = geom.CellSizeArray();
+
+    // same concentration field (and ghost-cell treatment) as the diffusive mass flux
+    MultiFab massfrac(ba, dmap, nspecies, rho_in.nGrow());
+    massfrac.setVal(0.);
+    ComputeMassfrac(rho_in, rhotot_in, massfrac);
+
+    // mu_n = sum_m fh_kappa(n,m) L x_m on valid + 1 ghost cell
+    MultiFab kappa_lap(ba, dmap, nspecies, 1);
+    ComputeFHKappaLaplacian(massfrac, kappa_lap, geom);
+
+    const Real scale_factor = rhobar[0]*k_B*T_init[0]/monomer_mass;
+
+    AMREX_D_TERM(const Real sdxinv = scale_factor/dx[0];,
+                 const Real sdyinv = scale_factor/dx[1];,
+                 const Real sdzinv = scale_factor/dx[2];);
+
+    const int nspec = nspecies;
+
+    for ( MFIter mfi(rhotot_in,TilingIfNotGPU()); mfi.isValid(); ++mfi ) {
+
+        const Array4<Real const>& x  = massfrac.array(mfi);
+        const Array4<Real const>& mu = kappa_lap.array(mfi);
+
+        AMREX_D_TERM(const Array4<Real> & forcex = div_reversible_stress[0].array(mfi);,
+                     const Array4<Real> & forcey = div_reversible_stress[1].array(mfi);,
+                     const Array4<Real> & forcez = div_reversible_stress[2].array(mfi););
+
+        AMREX_D_TERM(const Box & bx_x = mfi.nodaltilebox(0);,
+                     const Box & bx_y = mfi.nodaltilebox(1);,
+                     const Box & bx_z = mfi.nodaltilebox(2););
+
+        auto fx = [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+        {
+            Real f = 0.;
+            for (int n=0; n<nspec; ++n) {
+                f += 0.5*(x(i,j,k,n)+x(i-1,j,k,n)) * (mu(i,j,k,n)-mu(i-1,j,k,n));
+            }
+            forcex(i,j,k) = -sdxinv*f;
+        };
+        auto fy = [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+        {
+            Real f = 0.;
+            for (int n=0; n<nspec; ++n) {
+                f += 0.5*(x(i,j,k,n)+x(i,j-1,k,n)) * (mu(i,j,k,n)-mu(i,j-1,k,n));
+            }
+            forcey(i,j,k) = -sdyinv*f;
+        };
+#if (AMREX_SPACEDIM == 2)
+        amrex::ParallelFor(bx_x, bx_y, fx, fy);
+#elif (AMREX_SPACEDIM == 3)
+        auto fz = [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+        {
+            Real f = 0.;
+            for (int n=0; n<nspec; ++n) {
+                f += 0.5*(x(i,j,k,n)+x(i,j,k-1,n)) * (mu(i,j,k,n)-mu(i,j,k-1,n));
+            }
+            forcez(i,j,k) = -sdzinv*f;
+        };
+        amrex::ParallelFor(bx_x, bx_y, bx_z, fx, fy, fz);
+#endif
+    }
+
+    // set force on walls to be zero since normal velocity is zero
+    ZeroEdgevalWalls(div_reversible_stress, geom, 0, 1);
 }
 
 void ComputeDivReversibleStress(std::array<MultiFab,AMREX_SPACEDIM>& div_reversible_stress,
