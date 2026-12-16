@@ -70,6 +70,10 @@ void ComputeFHKappaLaplacian(MultiFab& molarconc,
                              MultiFab& kappa_lap,
                              const Geometry& geom);
 
+void ComputeFHIdealWellBalanced(const MultiFab& massfrac,
+                                std::array<MultiFab,AMREX_SPACEDIM>& diff_mass_flux,
+                                const Geometry& geom);
+
 void MultiFabPhysBCFH(MultiFab& phi, const Geometry& geom, int scomp, int ncomp,
                             const Real& bc_frac, const Real& time = 0.);
 
@@ -501,6 +505,18 @@ void ComputeGammaLocal (
         GammaIPlusMatmul(GammaN, X_xxT, HessianN);
 
     }
+}
+
+// Face difference of ln(x) for the well-balanced Flory-Huggins ideal-mixing term
+// (fh_wellbalanced_ideal = 1): returns ln(xp) - ln(xm), evaluated with log1p of a
+// non-negative argument so it stays accurate when xp is close to xm. The caller must
+// ensure xm, xp > 0 (the FH routines require both > fraction_tolerance and otherwise
+// keep the original linear form G x on that face).
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+amrex::Real FHLogDifference (amrex::Real xm, amrex::Real xp)
+{
+    return (xp >= xm) ?  std::log1p((xp-xm)/xm)
+                      : -std::log1p((xm-xp)/xp);
 }
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE

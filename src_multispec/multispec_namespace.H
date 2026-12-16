@@ -24,6 +24,7 @@ namespace multispec {
     extern AMREX_GPU_MANAGED int      use_flory_huggins;
     extern AMREX_GPU_MANAGED int      use_disjoin_pres;
     extern int                        fh_korteweg_form;
+    extern int                        fh_wellbalanced_ideal;
     extern AMREX_GPU_MANAGED amrex::Array2D<amrex::Real,0,MAX_SPECIES-1,0,MAX_SPECIES-1>  fh_kappa;
     extern AMREX_GPU_MANAGED amrex::Array2D<amrex::Real,0,MAX_SPECIES-1,0,MAX_SPECIES-1>  fh_chi;
     extern AMREX_GPU_MANAGED amrex::GpuArray<amrex::Real, MAX_SPECIES> fh_monomers;

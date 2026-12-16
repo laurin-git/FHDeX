@@ -310,7 +310,26 @@ static void ComputeDivFHReversibleStressLegacy(std::array<MultiFab,AMREX_SPACEDI
 //    equilibrium of the mass flux (no spurious currents from a stencil mismatch), and
 //  - is the exact adjoint of the centered advection -div(u avg(rho_n)), so the exchange of
 //    interfacial and kinetic energy is discretely conservative.
+// With fh_wellbalanced_ideal = 1 the ideal-mixing part of the chemical potential,
+// ln(x_n)/N_n, is included as well, in the same avg(x_n) G(ln x_n) form as the mass flux
+// (ComputeFHIdealWellBalanced), on faces where both x_n > fraction_tolerance. Elsewhere,
+// and when the flag is 0, the ideal part is avg(x_n) G(ln x_n) ~ G x_n, an exact discrete
+// gradient that is absorbed in the pressure and therefore omitted. The chi part is always
+// an exact discrete gradient (avg(a) G b + avg(b) G a = G(ab)) and is omitted.
 // fh_korteweg_form = 1 selects the legacy stress-divergence discretization.
+// avg(x) G(mu_kappa) + [avg(x) G(ln x) - G x]/N on the face between cells xm and xp
+// (times dx; the ideal part only if wb_ideal == 1 and both x > tol)
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+Real FHPotentialFaceTerm (Real xm, Real xp, Real mum, Real mup,
+                          Real Ninv, Real tol, int wb_ideal)
+{
+    Real t = 0.5*(xp+xm)*(mup-mum);
+    if (wb_ideal == 1 && xm > tol && xp > tol) {
+        t += Ninv*( 0.5*(xp+xm)*FHLogDifference(xm,xp) - (xp-xm) );
+    }
+    return t;
+}
+
 void ComputeDivFHReversibleStress(std::array<MultiFab,AMREX_SPACEDIM>& div_reversible_stress,
                                   const MultiFab& rhotot_in,
                                   MultiFab& rho_in,
@@ -343,6 +362,12 @@ void ComputeDivFHReversibleStress(std::array<MultiFab,AMREX_SPACEDIM>& div_rever
                  const Real sdzinv = scale_factor/dx[2];);
 
     const int nspec = nspecies;
+    const int wb_ideal = fh_wellbalanced_ideal;
+    const Real tol = fraction_tolerance;
+    GpuArray<Real,MAX_SPECIES> Ninv;
+    for (int n=0; n<nspec; ++n) {
+        Ninv[n] = 1./fh_monomers[n];
+    }
 
     for ( MFIter mfi(rhotot_in,TilingIfNotGPU()); mfi.isValid(); ++mfi ) {
 
@@ -361,7 +386,8 @@ void ComputeDivFHReversibleStress(std::array<MultiFab,AMREX_SPACEDIM>& div_rever
         {
             Real f = 0.;
             for (int n=0; n<nspec; ++n) {
-                f += 0.5*(x(i,j,k,n)+x(i-1,j,k,n)) * (mu(i,j,k,n)-mu(i-1,j,k,n));
+                f += FHPotentialFaceTerm(x(i-1,j,k,n), x(i,j,k,n), mu(i-1,j,k,n), mu(i,j,k,n),
+                                         Ninv[n], tol, wb_ideal);
             }
             forcex(i,j,k) = -sdxinv*f;
         };
@@ -369,7 +395,8 @@ void ComputeDivFHReversibleStress(std::array<MultiFab,AMREX_SPACEDIM>& div_rever
         {
             Real f = 0.;
             for (int n=0; n<nspec; ++n) {
-                f += 0.5*(x(i,j,k,n)+x(i,j-1,k,n)) * (mu(i,j,k,n)-mu(i,j-1,k,n));
+                f += FHPotentialFaceTerm(x(i,j-1,k,n), x(i,j,k,n), mu(i,j-1,k,n), mu(i,j,k,n),
+                                         Ninv[n], tol, wb_ideal);
             }
             forcey(i,j,k) = -sdyinv*f;
         };
@@ -380,7 +407,8 @@ void ComputeDivFHReversibleStress(std::array<MultiFab,AMREX_SPACEDIM>& div_rever
         {
             Real f = 0.;
             for (int n=0; n<nspec; ++n) {
-                f += 0.5*(x(i,j,k,n)+x(i,j,k-1,n)) * (mu(i,j,k,n)-mu(i,j,k-1,n));
+                f += FHPotentialFaceTerm(x(i,j,k-1,n), x(i,j,k,n), mu(i,j,k-1,n), mu(i,j,k,n),
+                                         Ninv[n], tol, wb_ideal);
             }
             forcez(i,j,k) = -sdzinv*f;
         };

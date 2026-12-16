@@ -68,6 +68,9 @@ void DiffusiveMassFlux(const MultiFab& rho,
     }
 
     if (use_flory_huggins == 1) {
+        if (fh_wellbalanced_ideal == 1) {
+            ComputeFHIdealWellBalanced(molarconc,diff_mass_flux,geom);
+        }
         ComputeFHHigherOrderTerm(molarconc,diff_mass_flux,geom);
     } else if (use_multiphase == 1) {
         ComputeHigherOrderTerm(molarconc,diff_mass_flux,geom);
@@ -386,6 +389,116 @@ void ComputeFHKappaLaplacian(MultiFab& molarconc,
                 lap(i,j,k,n) = kappa_lap(n);
              }
         });
+    }
+}
+
+// Well-balanced ideal-mixing term of the Flory-Huggins driving force
+// (fh_wellbalanced_ideal = 1).
+//
+// With Gamma_nm = Nbar*(w_n*chi_nm + delta_nm/N_n), the Gamma*grad(x) term discretizes the
+// ideal-mixing part of the driving force as avg(Nbar)/N_n * G x_n. The chi part,
+// avg(Nbar w_n) chi_nm G x_m, and the gradient-energy part, avg(Nbar w_n) G(mu_kappa_n)
+// (ComputeFHHigherOrderTerm), both carry the face weight W_n = avg(Nbar w_n). The ideal part
+// is the only one not of the form W_n * G(potential), so no momentum force can balance
+// the mass flux exactly at its discrete equilibrium. The two ideal forms agree to O(dx^2)
+// but differ by an anisotropic cubic term, -(dx^2/12) sum_i e_i (d_i ln x)^3.
+//
+// This routine replaces the ideal part on every face where both x_n > fraction_tolerance:
+//
+//   avg(Nbar)/N_n * G x_n   -->   W_n/N_n * G(ln x_n) ,
+//
+// so the total driving force becomes W_n * G( ln(x_n)/N_n + sum_m chi_nm x_m + mu_kappa_n ),
+// i.e. exactly a weighted gradient of the discrete chemical potential. Its linearization
+// about a uniform state is unchanged. Must be called after the Gamma*grad(x) product and
+// before the wall fluxes are zeroed (ComputeFHHigherOrderTerm), with massfrac carrying the
+// same ghost values that were used for grad(x).
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+Real FHIdealWellBalancedCorrection (Real xm, Real xp, Real Nbarm, Real Nbarp,
+                                    Real Ninv, Real tol)
+{
+    if (xm <= tol || xp <= tol) return 0.;
+    Real W = 0.5*( amrex::max(amrex::min(xp,1.),0.)*Nbarp
+                 + amrex::max(amrex::min(xm,1.),0.)*Nbarm );
+    return Ninv*( W*FHLogDifference(xm,xp) - 0.5*(Nbarm+Nbarp)*(xp-xm) );
+}
+
+void ComputeFHIdealWellBalanced(const MultiFab& massfrac,
+                                std::array<MultiFab,AMREX_SPACEDIM>& diff_mass_flux,
+                                const Geometry& geom)
+{
+    BL_PROFILE_VAR("ComputeFHIdealWellBalanced()",ComputeFHIdealWellBalanced);
+
+    if (massfrac.nGrow() < 1) {
+        Abort("ComputeFHIdealWellBalanced needs >= 1 ghost cell in massfrac");
+    }
+
+    const GpuArray<Real, AMREX_SPACEDIM> dx = geom.CellSizeArray();
+    AMREX_D_TERM(const Real dxinv = 1./dx[0];,
+                 const Real dyinv = 1./dx[1];,
+                 const Real dzinv = 1./dx[2];);
+
+    const int nspec = nspecies;
+    const Real tol = fraction_tolerance;
+    GpuArray<Real,MAX_SPECIES> Ninv;
+    for (int n=0; n<nspec; ++n) {
+        Ninv[n] = 1./fh_monomers[n];
+    }
+
+    // total monomer count Nbar, as in ComputeFHGammaLocal
+    MultiFab TotMono(massfrac.boxArray(), massfrac.DistributionMap(), 1, 1);
+
+    for ( MFIter mfi(TotMono,TilingIfNotGPU()); mfi.isValid(); ++mfi ) {
+
+        const Box& bx = mfi.growntilebox(1);
+
+        const Array4<Real>& Nbar = TotMono.array(mfi);
+        const Array4<Real const>& x = massfrac.array(mfi);
+
+        amrex::ParallelFor(bx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+        {
+            GpuArray<Real,MAX_SPECIES> Wn;
+            for (int n=0; n<nspec; n++){
+                Wn[n] = x(i,j,k,n);
+            }
+            Real nbarloc;
+            GetMonomerTot(Wn,fh_monomers,nbarloc,nspec);
+            Nbar(i,j,k) = nbarloc;
+        });
+    }
+
+    for ( MFIter mfi(massfrac,TilingIfNotGPU()); mfi.isValid(); ++mfi ) {
+
+        const Array4<Real const>& x    = massfrac.array(mfi);
+        const Array4<Real const>& Nbar = TotMono.array(mfi);
+
+        AMREX_D_TERM(const Array4<Real> & fluxx = diff_mass_flux[0].array(mfi);,
+                     const Array4<Real> & fluxy = diff_mass_flux[1].array(mfi);,
+                     const Array4<Real> & fluxz = diff_mass_flux[2].array(mfi););
+
+        AMREX_D_TERM(const Box & bx_x = mfi.nodaltilebox(0);,
+                     const Box & bx_y = mfi.nodaltilebox(1);,
+                     const Box & bx_z = mfi.nodaltilebox(2););
+
+        amrex::ParallelFor(bx_x, nspec, [=] AMREX_GPU_DEVICE (int i, int j, int k, int n) noexcept
+        {
+            fluxx(i,j,k,n) += dxinv*FHIdealWellBalancedCorrection(x(i-1,j,k,n), x(i,j,k,n),
+                                                                  Nbar(i-1,j,k), Nbar(i,j,k),
+                                                                  Ninv[n], tol);
+        });
+        amrex::ParallelFor(bx_y, nspec, [=] AMREX_GPU_DEVICE (int i, int j, int k, int n) noexcept
+        {
+            fluxy(i,j,k,n) += dyinv*FHIdealWellBalancedCorrection(x(i,j-1,k,n), x(i,j,k,n),
+                                                                  Nbar(i,j-1,k), Nbar(i,j,k),
+                                                                  Ninv[n], tol);
+        });
+#if (AMREX_SPACEDIM == 3)
+        amrex::ParallelFor(bx_z, nspec, [=] AMREX_GPU_DEVICE (int i, int j, int k, int n) noexcept
+        {
+            fluxz(i,j,k,n) += dzinv*FHIdealWellBalancedCorrection(x(i,j,k-1,n), x(i,j,k,n),
+                                                                  Nbar(i,j,k-1), Nbar(i,j,k),
+                                                                  Ninv[n], tol);
+        });
+#endif
     }
 }
 
