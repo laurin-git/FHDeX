@@ -87,6 +87,13 @@ void MultiFabPhysBCFH(MultiFab& phi, const Geometry& geom, int scomp, int ncomp,
                         //data(i,j,k,scomp+0) = data(lo,j,k,scomp+0) + dx[0]*std::cos(contact_angle_lo[0])*data(lo,j,k,scomp+0)*data(lo,j,k,scomp+1)*coeff;
                         data(i,j,k,scomp+0) = amrex::min(1.,amrex::max(0.,data(i,j,k,scomp+0)));
                         data(i,j,k,scomp+1) = 1.-data(i,j,k,scomp+0);
+                        if (ncomp == 3) {
+                            amrex::Real inc = data(i,j,k,scomp+0) - data(lo,j,k,scomp+0);
+                            amrex::Real c1pr = amrex::max(1.e-4, data(lo,j,k,scomp+1));
+                            amrex::Real c2pr = amrex::max(1.e-4, data(lo,j,k,scomp+2));
+                            data(i,j,k,scomp+1) = data(lo,j,k,scomp+1) - inc*c1pr/(c1pr+c2pr);
+                            data(i,j,k,scomp+2) = data(lo,j,k,scomp+2) - inc*c2pr/(c1pr+c2pr);
+                        }
 //                        amrex::Print() << " Fh data left " << j << " " << data(i,j,k,scomp) <<" " << data(i,j,k,scomp+1) <<  std::endl;
 
 //                        if(j == 18){
@@ -127,6 +134,13 @@ void MultiFabPhysBCFH(MultiFab& phi, const Geometry& geom, int scomp, int ncomp,
                         //data(i,j,k,scomp+0) = data(hi,j,k,scomp+0) + dx[0]*std::cos(contact_angle_hi[0])*data(hi,j,k,scomp+0)*data(hi,j,k,scomp+1)*coeff;
                         data(i,j,k,scomp+0) = amrex::min(1.,amrex::max(0.,data(i,j,k,scomp+0)));
                         data(i,j,k,scomp+1) = 1.-data(i,j,k,scomp+0);
+                        if (ncomp == 3) {
+                            amrex::Real inc = data(i,j,k,scomp+0) - data(hi,j,k,scomp+0);
+                            amrex::Real c1pr = amrex::max(1.e-4, data(hi,j,k,scomp+1));
+                            amrex::Real c2pr = amrex::max(1.e-4, data(hi,j,k,scomp+2));
+                            data(i,j,k,scomp+1) = data(hi,j,k,scomp+1) - inc*c1pr/(c1pr+c2pr);
+                            data(i,j,k,scomp+2) = data(hi,j,k,scomp+2) - inc*c2pr/(c1pr+c2pr);
+                        }
 //                        amrex::Print() << " Fh data right " << j << " " << data(i,j,k,scomp) << " " << data(i,j,k,scomp+1) << std::endl;
 
                         //data(i,j,k,scomp+1) = data(lo,j,k,scomp+1) + 0.5*dx[0]*data(lo,j,k,scomp+0)*data(lo,j,k,scomp+1);
@@ -276,6 +290,13 @@ void MultiFabPhysBCFH(MultiFab& phi, const Geometry& geom, int scomp, int ncomp,
                         //data(i,j,k,scomp+0) = data(i,j,lo,scomp+0) + dx[2]*std::cos(contact_angle_lo[2])*data(i,j,lo,scomp+0)*data(i,j,lo,scomp+1)*coeff;
                         data(i,j,k,scomp+0) = amrex::min(1.,amrex::max(0.,data(i,j,k,scomp+0)));
                         data(i,j,k,scomp+1) = 1.-data(i,j,k,scomp+0);
+                        if (ncomp == 3) {
+                            amrex::Real inc = data(i,j,k,scomp+0) - data(i,j,lo,scomp+0);
+                            amrex::Real c1pr = amrex::max(1.e-4, data(i,j,lo,scomp+1));
+                            amrex::Real c2pr = amrex::max(1.e-4, data(i,j,lo,scomp+2));
+                            data(i,j,k,scomp+1) = data(i,j,lo,scomp+1) - inc*c1pr/(c1pr+c2pr);
+                            data(i,j,k,scomp+2) = data(i,j,lo,scomp+2) - inc*c2pr/(c1pr+c2pr);
+                        }
 
                         //data(i,j,k,scomp+1) = data(lo,j,k,scomp+1) + 0.5*dx[0]*data(lo,j,k,scomp+0)*data(lo,j,k,scomp+1);
                     }
@@ -309,6 +330,13 @@ void MultiFabPhysBCFH(MultiFab& phi, const Geometry& geom, int scomp, int ncomp,
                         //data(i,j,k,scomp+0) = data(i,j,hi,scomp+0) + dx[2]*std::cos(contact_angle_hi[2])*data(i,j,hi,scomp+0)*data(i,j,hi,scomp+1)*coeff;
                         data(i,j,k,scomp+0) = amrex::min(1.,amrex::max(0.,data(i,j,k,scomp+0)));
                         data(i,j,k,scomp+1) = 1.-data(i,j,k,scomp+0);
+                        if (ncomp == 3) {
+                            amrex::Real inc = data(i,j,k,scomp+0) - data(i,j,hi,scomp+0);
+                            amrex::Real c1pr = amrex::max(1.e-4, data(i,j,hi,scomp+1));
+                            amrex::Real c2pr = amrex::max(1.e-4, data(i,j,hi,scomp+2));
+                            data(i,j,k,scomp+1) = data(i,j,hi,scomp+1) - inc*c1pr/(c1pr+c2pr);
+                            data(i,j,k,scomp+2) = data(i,j,hi,scomp+2) - inc*c2pr/(c1pr+c2pr);
+                        }
 
                         //data(i,j,k,scomp+1) = data(lo,j,k,scomp+1) + 0.5*dx[0]*data(lo,j,k,scomp+0)*data(lo,j,k,scomp+1);
                     }
