@@ -1,4 +1,5 @@
 #include "multispec_functions.H"
+#include "common_functions.H"
 
 // Legacy discretization of the Flory-Huggins Korteweg force (fh_korteweg_form = 1):
 // divergence of the reversible stress kappa*(1/2|grad c|^2 I - grad c (x) grad c) built
@@ -418,6 +419,19 @@ void ComputeDivFHReversibleStress(std::array<MultiFab,AMREX_SPACEDIM>& div_rever
 
     // set force on walls to be zero since normal velocity is zero
     ZeroEdgevalWalls(div_reversible_stress, geom, 0, 1);
+
+    // The ideal term avg(x) G(ln x) does not sum to zero over a periodic direction (the
+    // kappa part does), so it would exert a net force on the fluid and violate momentum
+    // conservation. Remove the mean force in periodic directions.
+    if (wb_ideal == 1) {
+        Vector<Real> fsum(AMREX_SPACEDIM);
+        SumStag(div_reversible_stress, fsum);
+        for (int d=0; d<AMREX_SPACEDIM; ++d) {
+            if (geom.isPeriodic(d)) {
+                div_reversible_stress[d].plus(-fsum[d]/geom.Domain().d_numPts(), 0, 1, 0);
+            }
+        }
+    }
 }
 
 void ComputeDivReversibleStress(std::array<MultiFab,AMREX_SPACEDIM>& div_reversible_stress,
