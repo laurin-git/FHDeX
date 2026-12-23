@@ -287,7 +287,7 @@ void ComputeHigherOrderTerm(MultiFab& molarconc,
 // Computes the gradient-energy part of the Flory-Huggins chemical potential,
 //   kappa_lap(n) = sum_m fh_kappa(n,m) * L x_m ,
 // on growntilebox(1), where L is the 27-point (3D) / 9-point (2D) isotropic Laplacian.
-// Ghost cells of x are filled here (periodic + MultiFabPhysBCFH with bc_frac = 0.5), so
+// Ghost cells of x are filled here (periodic + MultiFabPhysBCFH with bc_frac = 1.0), so
 // x needs at least 2 ghost cells and kappa_lap at least 1.
 // This is the single definition of the discrete chemical potential used by BOTH the
 // diffusive mass flux (ComputeFHHigherOrderTerm) and the reversible (Korteweg) momentum
@@ -314,7 +314,9 @@ void ComputeFHKappaLaplacian(MultiFab& molarconc,
     // fill conc ghost cells
     molarconc.FillBoundary(geom.periodicity());
 
-    Real bc_fraction = 0.5;
+    // The Laplacian treats the ghost value as a cell centre one dx from the first interior cell, so the
+    // imposed normal derivative needs the full dx (0.5 would halve cos(theta) at the wall).
+    Real bc_fraction = 1.0;
     MultiFabPhysBCFH(molarconc, geom, 0, nspecies, bc_fraction);
 
     Real dxinv = 1./dx[0];
